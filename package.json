@@ -1,0 +1,16 @@
+{
+  "name": "ollama-chat",
+  "version": "1.0.0",
+  "description": "A local chat interface for Ollama models",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev"
+  },
+  "dependencies": {
+    "marked": "^12.0.0"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}
