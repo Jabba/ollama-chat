@@ -3,9 +3,13 @@
 const OLLAMA_BASE = 'http://localhost:11434';
 
 // ── State ──────────────────────────────────────────────────────────────────
-let currentModel = null;
-let messages     = [];   // full conversation history sent to Ollama
-let isStreaming  = false;
+let currentModel       = null;
+let messages           = [];   // full conversation history sent to Ollama
+let isStreaming        = false;
+let currentChatId      = null;
+let currentChatTitle   = '';
+let currentChatCreatedAt = null;
+let chatList           = [];   // in-memory mirror of all saved chats
 
 // ── DOM refs ───────────────────────────────────────────────────────────────
 const modelSelect    = document.getElementById('model-select');
@@ -18,9 +22,16 @@ const sendBtn        = document.getElementById('send-btn');
 const statusDot      = document.getElementById('status-dot');
 const statusText     = document.getElementById('status-text');
 const topbarModel    = document.getElementById('topbar-model');
+const chatListEl     = document.getElementById('chat-list');
 
 // ── Initialise ─────────────────────────────────────────────────────────────
-loadModels();
+async function init() {
+  const chatsPromise = window.electronAPI.chats.loadAll();
+  loadModels(); // run concurrently
+  chatList = await chatsPromise;
+  renderChatList();
+}
+init();
 
 // ── Model loading ──────────────────────────────────────────────────────────
 async function loadModels() {
@@ -56,7 +67,7 @@ async function loadModels() {
 }
 
 function setModel(name) {
-  currentModel      = name;
+  currentModel            = name;
   topbarModel.textContent = name;
   messageInput.disabled   = false;
   updateSendBtn();
@@ -64,16 +75,20 @@ function setModel(name) {
 
 // ── Status indicator ───────────────────────────────────────────────────────
 function setStatus(online, label) {
-  statusDot.className  = 'status-dot ' + (online ? 'online' : 'offline');
+  statusDot.className    = 'status-dot ' + (online ? 'online' : 'offline');
   statusText.textContent = label;
 }
 
 // ── New / Clear chat ───────────────────────────────────────────────────────
 function resetChat() {
-  messages = [];
+  messages             = [];
+  currentChatId        = null;
+  currentChatTitle     = '';
+  currentChatCreatedAt = null;
   messagesEl.innerHTML = '';
   messagesEl.appendChild(welcomeEl);
   welcomeEl.style.display = 'flex';
+  renderChatList();
 }
 
 newChatBtn.addEventListener('click', resetChat);
@@ -105,8 +120,8 @@ function autoResize(el) {
 }
 
 function updateSendBtn() {
-  const hasText  = messageInput.value.trim().length > 0;
-  const ready    = hasText && currentModel && !isStreaming;
+  const hasText = messageInput.value.trim().length > 0;
+  const ready   = hasText && currentModel && !isStreaming;
   sendBtn.disabled = !ready;
 }
 
@@ -115,6 +130,13 @@ async function sendMessage() {
   if (isStreaming || !currentModel) return;
   const content = messageInput.value.trim();
   if (!content) return;
+
+  // Assign id/title for new chats on first send
+  if (currentChatId === null) {
+    currentChatId        = Date.now().toString();
+    currentChatTitle     = content.slice(0, 45);
+    currentChatCreatedAt = parseInt(currentChatId);
+  }
 
   // Clear input
   messageInput.value = '';
@@ -179,6 +201,7 @@ async function sendMessage() {
 
     finaliseAssistantBubble(assistantBubble, fullContent);
     messages.push({ role: 'assistant', content: fullContent });
+    await saveCurrentChat();
 
   } catch (err) {
     showBubbleError(assistantBubble, err.message);
@@ -187,6 +210,97 @@ async function sendMessage() {
     updateSendBtn();
     scrollToBottom();
   }
+}
+
+// ── Persistence ────────────────────────────────────────────────────────────
+async function saveCurrentChat() {
+  const chatObj = {
+    id:        currentChatId,
+    title:     currentChatTitle,
+    model:     currentModel,
+    messages:  [...messages],
+    createdAt: currentChatCreatedAt,
+    updatedAt: Date.now(),
+  };
+  await window.electronAPI.chats.save(chatObj);
+  const idx = chatList.findIndex(c => c.id === currentChatId);
+  if (idx >= 0) {
+    chatList[idx] = chatObj;
+  } else {
+    chatList.unshift(chatObj);
+  }
+  renderChatList();
+}
+
+async function deleteChat(id) {
+  await window.electronAPI.chats.delete(id);
+  chatList = chatList.filter(c => c.id !== id);
+  if (currentChatId === id) {
+    resetChat();
+  } else {
+    renderChatList();
+  }
+}
+
+// ── Sidebar chat list ──────────────────────────────────────────────────────
+function renderChatList() {
+  chatListEl.innerHTML = '';
+  for (const chat of chatList) {
+    const item = document.createElement('div');
+    item.className  = 'chat-item' + (chat.id === currentChatId ? ' active' : '');
+    item.dataset.id = chat.id;
+
+    const title = document.createElement('span');
+    title.className   = 'chat-item-title';
+    title.textContent = chat.title || 'Untitled';
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.className   = 'chat-item-delete';
+    deleteBtn.title       = 'Delete';
+    deleteBtn.textContent = '×';
+    deleteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteChat(chat.id);
+    });
+
+    item.appendChild(title);
+    item.appendChild(deleteBtn);
+    item.addEventListener('click', () => openChat(chat));
+    chatListEl.appendChild(item);
+  }
+}
+
+function openChat(chat) {
+  currentChatId        = chat.id;
+  currentChatTitle     = chat.title;
+  currentChatCreatedAt = chat.createdAt;
+  messages             = [...chat.messages];
+
+  // Switch model to match chat
+  if (chat.model) {
+    const opt = Array.from(modelSelect.options).find(o => o.value === chat.model);
+    if (opt) {
+      modelSelect.value = chat.model;
+      setModel(chat.model);
+    }
+  }
+
+  // Render messages
+  messagesEl.innerHTML = '';
+  if (messages.length === 0) {
+    messagesEl.appendChild(welcomeEl);
+    welcomeEl.style.display = 'flex';
+  } else {
+    welcomeEl.style.display = 'none';
+    for (const msg of messages) {
+      const row = appendMessage(msg.role, msg.content);
+      if (msg.role === 'assistant') {
+        addCopyButton(row, msg.content);
+      }
+    }
+  }
+
+  renderChatList();
 }
 
 // ── Message rendering ──────────────────────────────────────────────────────
@@ -244,7 +358,7 @@ function buildMessageRow(role) {
   row.className = `message ${role}`;
 
   const avatar = document.createElement('div');
-  avatar.className = 'message-avatar';
+  avatar.className   = 'message-avatar';
   avatar.textContent = role === 'user' ? 'U' : 'AI';
 
   const body = document.createElement('div');

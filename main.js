@@ -1,5 +1,41 @@
 const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron');
 const path = require('path');
+const fs = require('fs');
+
+function getChatsPath() {
+  return path.join(app.getPath('userData'), 'chats.json');
+}
+
+function readChats() {
+  try {
+    const data = fs.readFileSync(getChatsPath(), 'utf8');
+    return JSON.parse(data);
+  } catch {
+    return [];
+  }
+}
+
+function writeChats(chats) {
+  fs.writeFileSync(getChatsPath(), JSON.stringify(chats, null, 2), 'utf8');
+}
+
+ipcMain.handle('chats:load-all', () => readChats());
+
+ipcMain.handle('chats:save', (event, chat) => {
+  const chats = readChats();
+  const idx = chats.findIndex(c => c.id === chat.id);
+  if (idx >= 0) {
+    chats[idx] = chat;
+  } else {
+    chats.unshift(chat);
+  }
+  writeChats(chats);
+});
+
+ipcMain.handle('chats:delete', (event, id) => {
+  const chats = readChats().filter(c => c.id !== id);
+  writeChats(chats);
+});
 
 function createWindow() {
   const win = new BrowserWindow({
